@@ -4,7 +4,8 @@
     python tools/build_windows.py
     python tools/build_windows.py --runtime-source путь-к-предыдущему-windows.zip
 
-Вместо прошлого комплекта можно указать каталог с двумя ZIP от python.org.
+По умолчанию используются копии CPython из vendor. Если их нет, загрузка идёт с python.org.
+Можно указать каталог с двумя официальными ZIP от python.org.
 При повторном использовании комплекта читаются только файлы CPython.
 """
 from __future__ import annotations
@@ -20,6 +21,8 @@ from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
+# Embedded CPython in isolated mode does not add the script folder to sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_manifest import fingerprint
 from secret_scan import scan
 
@@ -57,7 +60,12 @@ def embedded_python(arch: str, source: Path | None) -> dict[str, bytes]:
     machine, archive_hash, files_hash = RUNTIMES[arch]
     filename = f"python-{PYTHON}-embed-{machine}.zip"
     url = f"https://www.python.org/ftp/python/{PYTHON}/{filename}"
-    if source is None or source.is_dir():
+    bundled = REPO / "vendor" / f"cpython-{PYTHON}" / f"{arch}.zip"
+    if source is None and bundled.is_file():
+        with ZipFile(bundled) as archive:
+            files = {item.filename: archive.read(item) for item in archive.infolist() if not item.is_dir()}
+        files.pop("SOURCE.txt", None)
+    elif source is None or source.is_dir():
         if source is None:
             with urlopen(url, timeout=90) as response:
                 data = response.read()

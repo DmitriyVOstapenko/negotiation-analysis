@@ -30,7 +30,8 @@ class WindowsBuildTests(unittest.TestCase):
         for arch, (machine, _, _) in builder.RUNTIMES.items():
             with self.subTest(arch=arch):
                 fixture = (machine, hashlib.sha256(data).hexdigest(), file_hash)
-                with mock.patch.dict(builder.RUNTIMES, {arch: fixture}), \
+                with mock.patch.object(builder, "REPO", Path("missing-vendor")), \
+                        mock.patch.dict(builder.RUNTIMES, {arch: fixture}), \
                         mock.patch.object(builder, "urlopen", return_value=io.BytesIO(data)) as download:
                     runtime = builder.embedded_python(arch, None)
                     self.assertEqual(runtime["runtime/python.exe"], b"fixture")
@@ -40,6 +41,13 @@ class WindowsBuildTests(unittest.TestCase):
                 with mock.patch.object(builder, "urlopen", return_value=io.BytesIO(data)):
                     with self.assertRaisesRegex(ValueError, "контрольная сумма"):
                         builder.embedded_python(arch, None)
+
+    def test_both_bundled_runtimes_are_verified_offline(self):
+        with mock.patch.object(builder, "urlopen", side_effect=AssertionError("offline")):
+            for arch in builder.RUNTIMES:
+                runtime = builder.embedded_python(arch, None)
+                self.assertTrue(runtime["runtime/python.exe"].startswith(b"MZ"))
+                self.assertIn("runtime/LICENSE.txt", runtime)
 
     def test_untrusted_offline_runtime_does_not_overwrite_previous_build(self):
         with tempfile.TemporaryDirectory() as temp:

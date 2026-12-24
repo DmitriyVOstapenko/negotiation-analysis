@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-EXCLUDE = ["translation-negociar-ru"]
+EXCLUDE = ["translation-negociar-ru", "vendor", "Build-Windows.cmd"]
 
 
 def main() -> int:
