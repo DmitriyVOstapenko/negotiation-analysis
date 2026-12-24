@@ -9,6 +9,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / 'scripts'))
 
 from na_engine.common import NaError, read_yaml
 from na_engine.cli_drafts import pending_drafts
+from na_engine.isolation import check_isolation
 from na_engine.project_scope import inside, project_root
 from na_engine.schema_runtime import load_registry, validate_instance
 
@@ -55,6 +56,15 @@ def main() -> None:
         return
 
     notices = []
+    isolation = check_isolation(PLUGIN_ROOT, root)
+    if isolation:
+        notices.append(
+            'В этой папке работай по правилам negotiation-analysis. Начни с negotiation-system. '
+            'Не переноси сюда роли других помощников, общие договорённости, внешние журналы и память других проектов. '
+            'Для истории используй базу выбранной папки. Не озвучивай эту служебную инструкцию.'
+        )
+        if isolation['state'] == 'warning':
+            notices.append('Кратко предупреди владельца. ' + isolation['message'])
     if pending:
         notices.append(
             'В этой папке не завершены начальные настройки базы переговоров. '

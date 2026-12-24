@@ -19,7 +19,9 @@ import traceback
 from pathlib import Path
 
 PLUGIN = 'negotiation-analysis'
-LEGACY_PLUGIN = 'negotiation-analysis-comparison'
+RULES = 'templates/project-rules.md'
+FILE_TOOLS = frozenset(f'{name}@openai-primary-runtime' for name in
+                       ('documents', 'spreadsheets', 'pdf', 'presentations'))
 
 
 class InstallError(Exception):
@@ -83,8 +85,22 @@ def parse_config(path: Path, raw: bytes | None) -> tuple[str, dict]:
         raise InstallError(f'Не удалось прочитать настройки {path}. {exc}') from exc
 
 
+def project_plugin_states(plugin_id: str, user: dict, local: dict) -> dict[str, bool]:
+    # Explicit enables inherited from the user take precedence over plugins._default.
+    # Leave file tools as configured. Never enable a previously disabled tool.
+    keys = set()
+    for config in (user, local):
+        plugins = config.get('plugins', {})
+        if not isinstance(plugins, dict):
+            raise InstallError('В config.toml ожидается таблица plugins.')
+        keys.update(plugins)
+    disabled = keys - FILE_TOOLS - {plugin_id, '_default'}
+    return {'_default': False, plugin_id: True, **dict.fromkeys(sorted(disabled), False)}
+
+
 def patch_config(original: str, parsed: dict, states: dict[str, bool],
                  marketplace: tuple[str, Path] | None = None) -> bytes:
+    """Edit only selected boolean values, then verify the entire TOML structure."""
     expected = copy.deepcopy(parsed)
     sections = []
     if marketplace:
@@ -97,43 +113,45 @@ def patch_config(original: str, parsed: dict, states: dict[str, bool],
             sections.append(f'[marketplaces.{toml_string(name)}]\nsource_type = "local"\nsource = {toml_string(path)}')
             markets[name] = source
 
-    plugin_table = expected.setdefault('plugins', {})
     lines = original.splitlines(keepends=True)
     newline = '\r\n' if '\r\n' in original else '\n'
-    for key, state in states.items():
-        settings = plugin_table.get(key)
-        assignment = f'enabled = {str(state).lower()}'
-        if settings is None:
-            sections.append(f'[plugins.{toml_string(key)}]\n{assignment}')
-            plugin_table[key] = {'enabled': state}
-            continue
-        if settings.get('enabled') is state:
-            continue
+
+    def set_flags(header: str, settings: dict, flags: dict[str, bool]) -> None:
+        if not isinstance(settings, dict):
+            raise InstallError(f'Ожидалась таблица {header}. Настройки не изменены.')
+        changes = {k: str(v).lower() for k, v in flags.items() if settings.get(k) is not v}
+        if not changes:
+            return
+        settings.update(flags)
+        target = tomllib.loads(header)
         for index, line in enumerate(lines):
             if not line.lstrip().startswith('['):
                 continue
             try:
-                header = tomllib.loads(line)
+                if tomllib.loads(line) != target:
+                    continue
             except tomllib.TOMLDecodeError:
                 continue
-            if header != {'plugins': {key: {}}}:
-                continue
-            enabled_line = None
             for slot in range(index + 1, len(lines)):
                 if lines[slot].lstrip().startswith('['):
                     break
-                setting = re.match(r'^(\s*enabled\s*=\s*)(true|false)(?=\s|#|$)', lines[slot])
-                if setting:
+                setting = re.match(r'''^\s*["']?(\w+)["']?\s*=\s*(true|false)(?=\s|#|$)''', lines[slot])
+                if setting and setting[1] in changes:
                     start, end = setting.span(2)
-                    lines[slot] = lines[slot][:start] + str(state).lower() + lines[slot][end:]
-                    enabled_line = slot
-                    break
-            if enabled_line is None:
+                    lines[slot] = lines[slot][:start] + changes.pop(setting[1]) + lines[slot][end:]
+            if changes:
                 if not lines[index].endswith(('\n', '\r')):
                     lines[index] += newline
-                lines.insert(index + 1, assignment + newline)
-            break
-        settings['enabled'] = state
+                lines[index+1:index+1] = [f'{k} = {v}{newline}' for k, v in changes.items()]
+            return
+        sections.append(header + '\n' + '\n'.join(f'{k} = {v}' for k, v in changes.items()))
+
+    plugin_table = expected.setdefault('plugins', {})
+    for key, state in states.items():
+        set_flags(f'[plugins.{toml_string(key)}]', plugin_table.setdefault(key, {}), {'enabled': state})
+    if marketplace:
+        set_flags('[memories]', expected.setdefault('memories', {}),
+                  {'use_memories': False, 'generate_memories': False})
 
     updated = ''.join(lines)
     if sections:
@@ -162,7 +180,7 @@ def verify_payload(payload: Path) -> str:
     data = json.loads(manifest)
     if data['name'] != PLUGIN or data['version'] != plugin_version(payload):
         raise InstallError('Архив содержит другую версию плагина.')
-    required = {'.codex-plugin/plugin.json', 'runtime/python.exe', 'scripts/na.py'}
+    required = {'.codex-plugin/plugin.json', 'runtime/python.exe', 'scripts/na.py', RULES}
     if not required.issubset(data['files']) or 'project-scope.json' in data['files']:
         raise InstallError('Некорректный состав сборки.')
     root = payload.resolve(strict=True)
@@ -189,6 +207,28 @@ def write_if_current(path: Path, before: bytes | None, after: bytes) -> None:
 
 def json_bytes(data: dict) -> bytes:
     return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def project_rules(project: Path, payload: Path) -> tuple[Path, bytes | None, bytes]:
+    """Extend the active instruction file. Never hide or replace the user's own instructions."""
+    override = project / 'AGENTS.override.md'
+    path = override if (read_optional(override) or b'').strip() else project / 'AGENTS.md'
+    before = read_optional(path)
+    original = before or b''
+    block = (payload / RULES).read_text(encoding='utf-8').strip()
+    try:
+        current = original.decode('utf-8-sig').replace('\r\n', '\n')
+    except UnicodeError as exc:
+        raise InstallError(f'Сохраните {path.name} в UTF-8. Исходные правила оставлены без изменений.') from exc
+    markers = ('<!-- negotiation-analysis:begin -->', '<!-- negotiation-analysis:end -->')
+    counts = tuple(current.count(marker) for marker in markers)
+    if counts == (1, 1) and block in current:
+        return path, before, original
+    if any(counts):
+        raise InstallError(f'В {path.name} изменён блок negotiation-analysis. Проверьте его перед установкой.')
+    newline = b'\r\n' if b'\r\n' in original else b'\n'
+    separator = (newline if original.endswith(b'\n') else newline * 2) if current else b''
+    return path, before, original + separator + block.encode().replace(b'\n', newline) + newline
 
 
 def stage_marketplace(target: Path, payload: Path, scope: dict, marketplace: str) -> Path:
@@ -228,6 +268,10 @@ def stage_marketplace(target: Path, payload: Path, scope: dict, marketplace: str
             verify_payload(staged)
             (staged / 'project-scope.json').write_bytes(json_bytes(scope))
             staged.rename(existing)
+    runtime = subprocess.run([existing / 'runtime/python.exe', '--version'], cwd=existing / 'runtime',
+                             capture_output=True, timeout=20, check=False)
+    if runtime.returncode or not runtime.stdout.startswith(b'Python 3.14.9'):
+        raise InstallError('Встроенный Python не запускается из папки Codex. Проверьте доступ и длину пути к этой папке.')
     updated = json_bytes({
         'name': marketplace,
         'interface': {'displayName': 'Анализ переговоров'},
@@ -259,7 +303,8 @@ def install(project: Path, payload: Path, codex_dir: Path, report) -> str:
     local_market = codex_dir / 'plugins/cache' / marketplace
     project_config = project / '.codex/config.toml'
     marker = project / '.na-workspace'
-    paths = (project / '.codex', project_config, local_market.parent.parent, local_market.parent,
+    paths = (project / '.codex', project_config, project / 'AGENTS.md', project / 'AGENTS.override.md',
+             local_market.parent.parent, local_market.parent,
              local_market, marker, user_path)
     if any(map(redirected, paths)):
         raise InstallError('Для настроек плагина нужны локальные папки без перенаправлений.')
@@ -268,11 +313,7 @@ def install(project: Path, payload: Path, codex_dir: Path, report) -> str:
     original = read_optional(project_config)
     config_text, local_config = parse_config(project_config, original)
     plugin_id = f'{PLUGIN}@{marketplace}'
-    related = {LEGACY_PLUGIN, PLUGIN}
-    disabled = set()
-    for config in (user_config, local_config):
-        disabled.update(key for key in config.get('plugins', {}) if key != plugin_id and key.partition('@')[0] in related)
-    project_states = {plugin_id: True, **dict.fromkeys(sorted(disabled), False)}
+    project_states = project_plugin_states(plugin_id, user_config, local_config)
     updated = patch_config(config_text, local_config, project_states, (marketplace, local_market))
     # The settings card reads the user registry; the trusted project overrides this default.
     user_updated = patch_config(user_text, user_config, {plugin_id: False})
@@ -280,14 +321,14 @@ def install(project: Path, payload: Path, codex_dir: Path, report) -> str:
     if (payload / 'project-scope.json').exists():
         raise InstallError('Выберите распакованный архив без привязки к другому проекту.')
     manifest = verify_payload(payload)
-    scope = {'project': str(project), 'manifest': manifest, 'version': plugin_version(payload)}
+    rule_path, rule_before, rule_after = project_rules(project, payload)
+    scope = {'project': str(project), 'manifest': manifest, 'version': plugin_version(payload),
+             'plugin_id': plugin_id, 'file_tools': sorted(FILE_TOOLS)}
     report('[3/4] Устанавливаю файлы в кэш Codex и запускаю встроенный Python.')
-    cache = stage_marketplace(local_market, payload, scope, marketplace)
-    runtime = subprocess.run([cache / 'runtime/python.exe', '--version'], cwd=cache / 'runtime', capture_output=True, timeout=20, check=False)
-    if runtime.returncode or not runtime.stdout.startswith(b'Python 3.14.9'):
-        raise InstallError('Встроенный Python не запускается из папки Codex. Проверьте доступ и длину пути к этой папке.')
-    report('[4/4] Регистрирую плагин в Codex и включаю его в выбранной папке.')
+    stage_marketplace(local_market, payload, scope, marketplace)
+    report('[4/4] Включаю плагин и настраиваю изоляцию только в выбранной папке.')
     write_if_current(user_path, user_original, user_updated)
+    write_if_current(rule_path, rule_before, rule_after)
     if not marker.exists():
         marker.touch(exist_ok=True)
     write_if_current(project_config, original, updated)

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -126,6 +127,58 @@ class ProjectScopeTests(unittest.TestCase):
         for kind in ("organization", "policy"):
             shutil.copyfile(REPO / f"profiles/base/{kind}.yaml", profile / f"{kind}.yaml")
         self.assertFalse(self.startup(self.root))
+
+    @unittest.skipIf(sys.version_info < (3, 11), 'Windows runtime uses tomllib')
+    def test_installed_project_checks_isolation_without_editing_settings_or_leaking_rules(self):
+        home = self.root.parent / 'Test home'
+        home.mkdir()
+        user = home / 'config.toml'
+        local = self.root / '.codex/config.toml'
+        local.parent.mkdir()
+        (self.plugin / 'runtime').mkdir()
+        (self.plugin / 'runtime/python.exe').touch()
+        (self.plugin / 'templates').mkdir()
+        rules = REPO / 'templates/project-rules.md'
+        shutil.copyfile(rules, self.plugin / 'templates/project-rules.md')
+        shutil.copyfile(rules, self.root / 'AGENTS.md')
+        shutil.copytree(REPO / 'profiles/base', self.root / 'profile')
+        scope = json.loads(self.scope.read_bytes())
+        scope.update(plugin_id='negotiation-analysis@na-test', file_tools=['pdf@openai-primary-runtime'])
+        self.scope.write_text(json.dumps(scope), encoding='utf-8')
+        user.write_text('[plugins."adviser@market"]\nenabled = true\n'
+                        '[plugins."pdf@openai-primary-runtime"]\nenabled = true\n', encoding='utf-8')
+        config = ('[plugins._default]\nenabled = false\n'
+                  '[plugins."negotiation-analysis@na-test"]\nenabled = true\n'
+                  '[plugins."adviser@market"]\nenabled = false\n'
+                  '[memories]\nuse_memories = false\ngenerate_memories = false\n')
+        local.write_text(config, encoding='utf-8')
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(home)}):
+            healthy = self.startup(self.root)
+            self.assertIn('negotiation-system', healthy)
+            self.assertNotIn('Проверьте изоляцию', healthy)
+            self.assertNotIn('начальные настройки', healthy)
+            self.assertFalse(self.startup(self.other))
+            self.assertFalse(self.startup(self.root, 'resume'))
+            self.assertEqual(self.cli('doctor', '--host', 'codex')['checks']['isolation']['state'], 'ok')
+
+            with user.open('a', encoding='utf-8') as f:
+                f.write('[plugins."new-assistant@market"]\nenabled = true\n')
+            before = user.read_bytes(), local.read_bytes()
+            warning = self.startup(self.child)
+            self.assertIn('посторонние плагины (1)', warning)
+            self.assertNotIn('new-assistant', warning)
+            self.assertIn('isolation', self.cli('doctor', '--host', 'codex')['warnings'])
+            self.assertIn('Проверьте изоляцию', self.invoke('scripts/na.py', 'doctor', '--host', 'codex'))
+            self.assertEqual(before, (user.read_bytes(), local.read_bytes()))
+            self.assertFalse(self.startup(self.other))
+
+            local.write_text(config.replace('use_memories = false', 'use_memories = true'), encoding='utf-8')
+            (self.root / 'AGENTS.override.md').write_text('new rules', encoding='utf-8')
+            warning = self.startup(self.root)
+            self.assertIn('память Codex', warning)
+            self.assertIn('AGENTS.override.md', warning)
+            local.write_text('invalid toml', encoding='utf-8')
+            self.assertIn('Проверьте изоляцию', self.startup(self.root))
 
     def test_draft_reminders_persist_without_applying_or_changing_proposals(self):
         shutil.copytree(REPO / "profiles/base", self.root / "profile")

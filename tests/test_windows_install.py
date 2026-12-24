@@ -51,6 +51,7 @@ class WindowsInstallerTests(unittest.TestCase):
             '.codex-plugin/plugin.json': metadata,
             'runtime/python.exe': b'synthetic runtime',
             'scripts/na.py': b'# synthetic engine',
+            installer.RULES: (REPO / installer.RULES).read_bytes(),
         }
         for name, data in files.items():
             write(self.payload / name, data)
@@ -74,7 +75,8 @@ class WindowsInstallerTests(unittest.TestCase):
         cache = self.home / 'plugins/cache' / market
         package = cache / 'negotiation-analysis' / self.version
         self.assertEqual(settings(self.user), {'plugins': {plugin_id: {'enabled': False}}})
-        self.assertEqual(settings(self.local)['plugins'], {plugin_id: {'enabled': True}})
+        self.assertEqual(settings(self.local)['plugins'], {plugin_id: {'enabled': True}, '_default': {'enabled': False}})
+        self.assertEqual(settings(self.local)['memories'], {'use_memories': False, 'generate_memories': False})
         self.assertEqual(settings(self.local)['marketplaces'][market]['source'], str(cache))
         catalog = json.loads((cache / '.agents/plugins/marketplace.json').read_bytes())
         self.assertEqual(catalog['interface']['displayName'], 'Анализ переговоров')
@@ -85,11 +87,13 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertEqual(scope['manifest'], installer.verify_payload(package))
         self.assertFalse((package / 'unlisted.txt').exists())
         self.assertTrue((self.project / '.na-workspace').is_file())
-        before = (self.user.read_bytes(), self.local.read_bytes())
+        rules = self.project / 'AGENTS.md'
+        self.assertEqual(rules.read_text('utf8').strip(), (REPO / installer.RULES).read_text('utf8').strip())
+        before = (self.user.read_bytes(), self.local.read_bytes(), rules.read_bytes())
         self.assertEqual(self.install(), plugin_id)
-        self.assertEqual((self.user.read_bytes(), self.local.read_bytes()), before)
+        self.assertEqual((self.user.read_bytes(), self.local.read_bytes(), rules.read_bytes()), before)
 
-    def test_upgrade_disables_only_our_other_copies_in_the_selected_project(self):
+    def test_upgrade_isolates_advisers_and_other_copies_in_the_selected_project(self):
         suffix = hashlib.sha256(os.path.normcase(str(self.project)).encode()).hexdigest()[:12]
         prior_catalog = self.home / 'plugins/cache' / f'na3-{suffix}' / '.agents/plugins/marketplace.json'
         write(prior_catalog, b'old catalog')
@@ -117,8 +121,75 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertEqual(settings(self.user), expected_user)
         plugins = settings(self.local)['plugins']
         self.assertEqual({key: value['enabled'] for key, value in plugins.items()},
-                         {plugin_id: True, legacy_id: False, previous_id: False, foreign: True, disabled: False})
-        self.assertTrue(self.local.read_bytes().startswith(local.replace('true # ранее', 'false # ранее').encode()))
+                         {plugin_id: True, '_default': False, legacy_id: False, previous_id: False,
+                          foreign: False, disabled: False})
+        self.assertTrue(self.local.read_bytes().startswith(local.replace('= true', '= false').encode()))
+
+    def test_inherited_and_project_plugins_file_tools_and_existing_preferences(self):
+        user = ('[plugins._default]\nenabled = true\n'
+                '[plugins."coman-ivan-codex@coman"]\nenabled = true\n'
+                '[plugins."documents@openai-primary-runtime"]\nenabled = true\n'
+                '[plugins."presentations@openai-primary-runtime"]\nenabled = false\n'
+                '[memories]\nuse_memories = true\ngenerate_memories = true\n')
+        write(self.user, user.encode())
+        write(self.local, ('[plugins._default]\nenabled = true # local\n'
+                           '[plugins."documents@other"]\n"enabled" = true\n'
+                           '[plugins."local@other"]\nenabled = true\nmode = "keep"\n'
+                           '[plugins."local@other".mcp_servers.test]\nenabled = true\n'
+                           '[plugins."pdf@openai-primary-runtime"]\nenabled = false\n'
+                           '[memories]\nuse_memories = true # preference\nmax_unused_days = 30\n'
+                           '[[skills.config]]\nname = "example"\nenabled = false\n').encode())
+        own = self.install()
+        local = settings(self.local)
+        self.assertEqual(settings(self.user), tomllib.loads(user) | {
+            'plugins': tomllib.loads(user)['plugins'] | {own: {'enabled': False}}})
+        self.assertFalse(local['plugins']['_default']['enabled'])
+        self.assertFalse(local['plugins']['coman-ivan-codex@coman']['enabled'])
+        self.assertFalse(local['plugins']['documents@other']['enabled'])
+        self.assertEqual(local['plugins']['local@other'],
+                         {'enabled': False, 'mode': 'keep', 'mcp_servers': {'test': {'enabled': True}}})
+        self.assertNotIn('documents@openai-primary-runtime', local['plugins'])
+        self.assertNotIn('presentations@openai-primary-runtime', local['plugins'])
+        self.assertFalse(local['plugins']['pdf@openai-primary-runtime']['enabled'])
+        self.assertEqual(local['memories'], {'use_memories': False, 'generate_memories': False, 'max_unused_days': 30})
+        self.assertIn('false # preference', self.local.read_text())
+        self.assertEqual(local['skills']['config'], [{'name': 'example', 'enabled': False}])
+        write(self.user, self.user.read_bytes() + b'[plugins."later@market"]\nenabled = true\n')
+        self.assertEqual(self.install(), own)
+        self.assertFalse(settings(self.local)['plugins']['later@market']['enabled'])
+        self.assertTrue(settings(self.user)['plugins']['later@market']['enabled'])
+
+    def test_project_rules_preserve_user_content_and_active_override(self):
+        normal = self.project / 'AGENTS.md'
+        override = self.project / 'AGENTS.override.md'
+        write(normal, b'existing rules')
+        original = codecs.BOM_UTF8 + 'Действующие ограничения\r\n'.encode()
+        write(override, original)
+        self.install()
+        self.install()
+        self.assertEqual(normal.read_bytes(), b'existing rules')
+        self.assertTrue(override.read_bytes().startswith(original))
+        self.assertEqual(override.read_bytes().count(b'<!-- negotiation-analysis:begin -->'), 1)
+        self.assertNotIn(b'\n', override.read_bytes().replace(b'\r\n', b''))
+
+    def test_malformed_managed_rules_abort_without_overwrite(self):
+        path = self.project / 'AGENTS.md'
+        original = b'keep\n<!-- negotiation-analysis:begin -->\nmodified'
+        write(path, original)
+        with self.assertRaises(installer.InstallError):
+            self.install()
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(self.local.exists())
+        self.assertFalse(self.user.exists())
+        self.runtime.assert_not_called()
+
+    def test_runtime_failure_does_not_register_a_catalog_or_change_rules(self):
+        self.runtime.return_value = mock.Mock(returncode=1, stdout=b'')
+        with self.assertRaises(installer.InstallError):
+            self.install()
+        self.assertEqual(list(self.home.rglob('marketplace.json')), [])
+        self.assertFalse((self.project / 'AGENTS.md').exists())
+        self.assertFalse(self.user.exists())
 
     def test_distinct_projects_keep_independent_settings_and_caches(self):
         write(self.local, '# Исходный комментарий\r\nmodel = "saved"\r\n'.encode('utf-16'))

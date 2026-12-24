@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import PLUGIN_ROOT, read_json_or_none
+from .isolation import check_isolation
 
 MANIFEST_FILE = "BUILD-MANIFEST.json"
 MIN_PYTHON = (3, 10)
@@ -369,7 +370,10 @@ def run_doctor(root: Path, probe: bool = False, host: str = "auto") -> dict[str,
         "agents": check_agents(),
         "workspace": check_workspace(root),
     }
-    neighbors = find_neighbors()
+    isolation = check_isolation(PLUGIN_ROOT, root) if host != "claude" else None
+    if isolation:
+        checks["isolation"] = isolation
+    neighbors = [] if isolation else find_neighbors()
     result: dict[str, Any] = {
         "plugin_version": plugin_version,
         "plugin_root": str(PLUGIN_ROOT),
@@ -400,7 +404,9 @@ def doctor_lines(result: dict[str, Any]) -> list[str]:
         lines.append(f"  Python: {note}.")
     if python.get("windows_hint"):
         lines.append(f"  {python['windows_hint']}")
-    for name in ("manifest", "hooks", "agents", "workspace"):
+    for name in ("manifest", "hooks", "agents", "workspace", "isolation"):
+        if name not in checks:
+            continue
         lines.append(f"  {checks[name]['message']}")
         if name == "manifest":
             for label, files in (("изменён", checks[name].get("changed") or []), ("нет файла", checks[name].get("missing") or [])):
@@ -415,7 +421,7 @@ def doctor_lines(result: dict[str, Any]) -> list[str]:
         lines.append(
             "  Рядом установлен плагин Ивана ("
             + ", ".join(result["neighbors"])
-            + "); включён ли он, по файлам не видно. Для работы с переговорами его выключают: Customize → Plugins (docs/IVAN.md)."
+            + "). Наличие файлов не означает, что плагин включён в этом проекте (docs/IVAN.md)."
         )
     if result["errors"]:
         lines.append(f"Итог: есть ошибки ({', '.join(result['errors'])}).")
