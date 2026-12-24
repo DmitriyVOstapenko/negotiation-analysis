@@ -70,6 +70,16 @@ def opt(argv: list[str], flag: str) -> str | None:
 
 
 def main(argv: list[str]) -> int:
+    plugin_root = Path(__file__).resolve().parents[3]
+    if (plugin_root / "project-scope.json").exists() or (plugin_root / "runtime/python.exe").exists():
+        sys.path.insert(0, str(plugin_root / "scripts"))
+        from na_engine.project_scope import require_project
+
+        try:
+            require_project()
+        except (ValueError, OSError, RuntimeError) as exc:
+            print(exc, file=sys.stderr)
+            return 2
     if DATA is None:
         print("Не найден casos.json (ни в плагине, ни в репозитории).", file=sys.stderr)
         return 1
@@ -161,4 +171,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))

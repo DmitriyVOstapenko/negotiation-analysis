@@ -25,7 +25,7 @@ class CodexDoctorTests(WorkspaceTestCase):
         event = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'cwd': str(self.root),
                  'tool_input': {'command': 'Set-Content knowledge/people/x.md changed' if os.name == 'nt' else 'echo changed > knowledge/people/x.md'}}
         result = subprocess.run(argv, input=json.dumps(event), capture_output=True, text=True,
-                                encoding='utf-8', cwd=self.root, timeout=10)
+                                encoding='utf-8', cwd=self.root, timeout=10, env={**os.environ, 'PLUGIN_ROOT': str(REPO)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
         self.assertFalse((self.root / 'knowledge/people/x.md').exists())

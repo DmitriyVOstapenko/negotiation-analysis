@@ -3,7 +3,7 @@
 
 Использование: na.py [--root R] [--json] <команда> [подкоманда] [параметры]
 
-Корень данных (workspace): --root, иначе переменная NA_WORKSPACE, иначе
+В установке Windows корень закреплён за проектом. В исходниках — --root, иначе NA_WORKSPACE, иначе
 текущий каталог. Код плагина и данные пользователя разделены: схемы и шаблоны
 ищутся относительно этого файла, а всё остальное — в workspace.
 
@@ -22,7 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from na_engine import ENGINE_VERSION  # noqa: E402
-from na_engine.common import NaError, resolve_root  # noqa: E402
+from na_engine.common import NaError  # noqa: E402
+from na_engine.project_scope import require_project  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -318,9 +319,12 @@ def main(argv: list[str] | None = None) -> int:
             pass
     parser = build_parser()
     args = parser.parse_args(argv)
-    root = resolve_root(getattr(args, "root", None))
     json_output = bool(getattr(args, "json_output", False))
     try:
+        try:
+            root = require_project(getattr(args, "root", None))
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise NaError(str(exc), exit_code=2) from exc
         result, lines, code = dispatch(args, root)
     except NaError as exc:
         if json_output:

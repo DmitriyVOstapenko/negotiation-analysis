@@ -6,6 +6,7 @@ import json
 import os
 import py_compile
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -184,7 +185,7 @@ class GuardShellAndPatchTests(WorkspaceTestCase):
             "mv knowledge/people/a.md /tmp/a.md",
             "cp /tmp/card.md knowledge/people/",
             "cd knowledge && echo x | tee people/y.md",
-            f"ROOT={self.root}; printf x > $ROOT/knowledge/index.md",
+            f'ROOT={shlex.quote(str(self.root))}; printf x > "$ROOT/knowledge/index.md"',
             "python3 /opt/plugin/scripts/na.py --json status > knowledge/index.md",
         ]
         for command in commands:
@@ -195,7 +196,7 @@ class GuardShellAndPatchTests(WorkspaceTestCase):
             "cat knowledge/people/*.md",
             "grep -rn Polaris knowledge/ > /tmp/hits.txt 2>&1",
             "python3 -c \"import json; print(json.load(open('knowledge/workspace.json')))\"",
-            f"python3 /opt/plugin/scripts/na.py --root {self.root} knowledge diff --meeting {MEETING}",
+            f"python3 /opt/plugin/scripts/na.py --root {shlex.quote(str(self.root))} knowledge diff --meeting {MEETING}",
             f"echo x > negotiations/{MEETING}/analysis/parts/notes.txt",
             "ls -la && git status",
         ]
@@ -203,7 +204,7 @@ class GuardShellAndPatchTests(WorkspaceTestCase):
             self.assertIsNone(self.verdict(shell(command, self.root)), command)
 
     def test_shell_source_and_workspace_removal_are_denied(self) -> None:
-        for command in (f"rm negotiations/{MEETING}/transcript.txt", f"rm -rf negotiations/{MEETING}", f"rm -rf {self.root}", f"truncate -s 0 negotiations/{MEETING}/transcript.txt"):
+        for command in (f"rm negotiations/{MEETING}/transcript.txt", f"rm -rf negotiations/{MEETING}", f"rm -rf {shlex.quote(str(self.root))}", f"truncate -s 0 negotiations/{MEETING}/transcript.txt"):
             self.assertEqual(self.verdict(shell(command, self.root)), "deny", command)
         self.assertIsNone(self.verdict(shell(f"rm negotiations/{MEETING}/report_auto.md", self.root)))
 
@@ -259,10 +260,10 @@ class OwnerDecisionTests(WorkspaceTestCase):
         return output["hookSpecificOutput"]["permissionDecision"] if output else None
 
     def apply(self) -> str:
-        return f"{self.NA} --root {self.root} knowledge apply --meeting {MEETING} --confirm"
+        return f"{self.NA} --root {shlex.quote(str(self.root))} knowledge apply --meeting {MEETING} --confirm"
 
     def test_apply_after_explicit_consent(self) -> None:
-        self.ran(f"{self.NA} --root {self.root} knowledge diff --meeting {MEETING}")
+        self.ran(f"{self.NA} --root {shlex.quote(str(self.root))} knowledge diff --meeting {MEETING}")
         self.human("Да, применяй")
         self.harness("<task-notification>фоновая задача завершена</task-notification>")
         self.assertIsNone(self.verdict(self.apply()))
@@ -283,13 +284,13 @@ class OwnerDecisionTests(WorkspaceTestCase):
         self.assertEqual(self.verdict(f"py -3 C:\\p\\scripts\\na.py --root C:\\w knowledge apply --meeting {MEETING} --confirm"), "deny")
 
     def test_no_problem_is_consent(self) -> None:
-        self.ran(f"{self.NA} --root {self.root} knowledge diff --meeting {MEETING}")
+        self.ran(f"{self.NA} --root {shlex.quote(str(self.root))} knowledge diff --meeting {MEETING}")
         self.human("Нет проблем, применяй")
         self.assertIsNone(self.verdict(self.apply()))
 
     def test_apply_needs_answer_after_the_diff(self) -> None:
         self.human("Да, давай")
-        self.ran(f"{self.NA} --root {self.root} knowledge diff --meeting {MEETING}")
+        self.ran(f"{self.NA} --root {shlex.quote(str(self.root))} knowledge diff --meeting {MEETING}")
         self.assertEqual(self.verdict(self.apply()), "deny")
         both = f"{self.NA} knowledge diff --meeting {MEETING} && {self.apply()}"
         self.entries.clear()

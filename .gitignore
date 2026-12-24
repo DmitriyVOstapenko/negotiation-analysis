@@ -11,6 +11,11 @@
 *.wav
 *.m4a
 *.mp4
+# Привязка и состояние локального проекта
+/project-scope.json
+/.na-workspace
+/.codex/config.toml
+/СОСТОЯНИЕ РАБОТЫ.md
 # python
 __pycache__/
 *.pyc

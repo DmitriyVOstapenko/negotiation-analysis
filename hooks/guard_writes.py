@@ -51,6 +51,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _na_hooklib import looks_like_patch, normalize_tool_event, patch_targets, shell_targets  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+from na_engine.project_scope import inside, project_root  # noqa: E402
+
 FILE_TOOLS = {"Write": "write", "Edit": "modify", "MultiEdit": "modify", "NotebookEdit": "modify"}
 PATH_KEYS = ("file_path", "notebook_path", "path")
 SHELL_TOOL_RE = re.compile(r"(?i)bash|shell|powershell|exec")
@@ -160,10 +163,13 @@ def _expand_candidates(path: str) -> list[str]:
 
 def write_decision(event: dict) -> tuple[str, str] | None:
     """(deny|ask, причина) по целям записи, иначе None."""
+    scope = project_root()
     found_targets, via = targets(event)
     worst: tuple[str, str, list[str], str, str] | None = None
     for path, kind in found_targets:
         for candidate in _expand_candidates(path):
+            if scope is not None and not inside(scope, candidate):
+                continue
             result = classify(candidate, kind)
             if not result:
                 continue
@@ -200,6 +206,11 @@ def write_decision(event: dict) -> tuple[str, str] | None:
 def decide(event: dict) -> dict | None:
     if not isinstance(event, dict) or event.get("hook_event_name") not in (None, "PreToolUse"):
         return None
+    scope = project_root()
+    if scope is not None:
+        cwd = event.get("cwd") or normalize_tool_event(event).get("cwd")
+        if not isinstance(cwd, str) or not os.path.isabs(cwd) or not inside(scope, cwd):
+            return None
     verdicts: list[tuple[str, str]] = []
     try:
         verdict = write_decision(event)

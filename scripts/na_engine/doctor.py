@@ -94,7 +94,9 @@ def check_python() -> dict[str, Any]:
     if encoding and encoding.replace("-", "") not in ("utf8",):
         notes.append(f"кодировка вывода {encoding}: кириллица может печататься с ошибками — задайте PYTHONUTF8=1")
     windows_hint = None
-    if os.name == "nt":
+    if os.name == "nt" and Path(sys.executable).resolve() == (PLUGIN_ROOT / "runtime/python.exe").resolve():
+        windows_hint = "Используется Python из пакета плагина."
+    elif os.name == "nt":
         windows_hint = "На Windows команда python3 может отсутствовать или быть заглушкой магазина: пробуйте `py -3`, затем `python`, и проверяйте запуском `-c \"print(1)\"`."
     return {
         "state": "ok" if ok else "error",
@@ -110,6 +112,8 @@ def check_python() -> dict[str, Any]:
 def probe_interpreters() -> list[dict[str, Any]]:
     """Проба делом: какие команды реально запускают Python ≥ 3.10. Без сети, по 5 секунд на команду."""
     candidates = [["py", "-3"], ["python3"], ["python"]] if os.name == "nt" else [["python3"], ["python"]]
+    if Path(sys.executable).resolve() == (PLUGIN_ROOT / "runtime/python.exe").resolve():
+        candidates = [[sys.executable]]
     results = []
     for command in candidates:
         try:
@@ -197,7 +201,9 @@ def probe_hooks(plugin_root: Path = PLUGIN_ROOT, host: str = "auto") -> list[dic
                     detail = (completed.stderr or completed.stdout).strip()[:240]
                     if works and codex and event == "PreToolUse" and "guard_writes.py" in command:
                         # Код 0 и тишину может дать заглушка магазина: нужен ответ самого обработчика.
-                        with tempfile.TemporaryDirectory(prefix="na-doctor-") as temporary:
+                        from .project_scope import project_root
+
+                        with tempfile.TemporaryDirectory(dir=project_root(), prefix="na-doctor-") as temporary:
                             workspace = Path(temporary)
                             (workspace / ".na-workspace").touch()
                             payload = {"tool_name": "apply_patch", "cwd": str(workspace),
