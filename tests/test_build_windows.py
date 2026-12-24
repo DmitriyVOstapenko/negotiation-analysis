@@ -28,10 +28,11 @@ class WindowsBuildTests(unittest.TestCase):
         hashes = {"python.exe": hashlib.sha256(b"fixture").hexdigest()}
         file_hash = hashlib.sha256(json.dumps(hashes).encode()).hexdigest()
         for arch, (machine, _, _) in builder.RUNTIMES.items():
-            with self.subTest(arch=arch):
+            # Exercise the download path even when the checkout has both offline ZIPs.
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as clean, \
+                    mock.patch.object(builder, "REPO", Path(clean)):
                 fixture = (machine, hashlib.sha256(data).hexdigest(), file_hash)
-                with mock.patch.object(builder, "REPO", Path("missing-vendor")), \
-                        mock.patch.dict(builder.RUNTIMES, {arch: fixture}), \
+                with mock.patch.dict(builder.RUNTIMES, {arch: fixture}), \
                         mock.patch.object(builder, "urlopen", return_value=io.BytesIO(data)) as download:
                     runtime = builder.embedded_python(arch, None)
                     self.assertEqual(runtime["runtime/python.exe"], b"fixture")
